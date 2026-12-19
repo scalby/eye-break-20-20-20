@@ -1,0 +1,247 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Eye Break 20-20-20 护眼提醒</title>
+<meta name="description" content="每 20 分钟提醒你看 20 英尺外 20 秒。可添加到主屏幕，像 app 一样用。">
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="theme-color" content="#faf9f6">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Eye Break">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<style>
+:root{--bg:#faf9f6;--ink:#1a1a1a;--mut:#8a8782;--line:#e3e0d9;--accent:#b3402a}
+*{box-sizing:border-box;margin:0}
+body{background:var(--bg);color:var(--ink);font-family:"Noto Serif SC","Songti SC",serif;-webkit-font-smoothing:antialiased}
+main{max-width:560px;margin:0 auto;padding:64px 28px 80px}
+h1{font-size:15px;letter-spacing:.35em;font-weight:400;color:var(--mut);text-align:center}
+.big{text-align:center;font-size:88px;font-weight:300;letter-spacing:.04em;margin:36px 0 6px;font-variant-numeric:tabular-nums}
+.sub{text-align:center;color:var(--mut);font-size:15px;letter-spacing:.12em}
+.rule{border:0;border-top:1px solid var(--line);margin:44px 0}
+button{font:inherit;background:none;border:1px solid var(--ink);color:var(--ink);padding:12px 22px;border-radius:999px;cursor:pointer;font-size:15px;letter-spacing:.08em}
+button:active{background:var(--ink);color:var(--bg)}
+button.ghost{border-color:var(--line);color:var(--mut)}
+.row{display:flex;gap:12px;justify-content:center;flex-wrap:wrap}
+label{display:flex;justify-content:space-between;align-items:center;padding:14px 0;border-bottom:1px solid var(--line);font-size:15px}
+input,select{font:inherit;border:0;background:none;text-align:right;font-size:15px;color:var(--ink)}
+.note{color:var(--mut);font-size:13.5px;line-height:1.9}
+.note b{color:var(--ink);font-weight:600}
+#log{list-style:none;padding:0;font-size:13.5px;color:var(--mut);line-height:2}
+#install{display:none;border:1px solid var(--line);padding:22px;border-radius:4px;line-height:2;font-size:15px}
+#rest{display:none;text-align:center}
+#rest .big{color:var(--accent)}
+.status{text-align:center;font-size:13px;color:var(--mut);margin-top:18px;line-height:1.9}
+footer{text-align:center;color:var(--mut);font-size:12.5px;letter-spacing:.15em;margin-top:56px}
+</style>
+</head>
+<body>
+<main>
+<h1>EYE BREAK · 20-20-20</h1>
+
+<section id="work">
+<div class="big" id="clock">20:00</div>
+<p class="sub" id="phase">下一次远眺</p>
+</section>
+
+<section id="rest">
+<div class="big" id="restClock">20</div>
+<p class="sub">看 20 英尺（约 6 米）外，放松眼睛</p>
+</section>
+
+<p class="status" id="status"></p>
+
+<hr class="rule">
+<div class="row">
+<button id="enable">开启提醒（声音 + 通知）</button>
+<button id="test" class="ghost">10 秒后提醒我（后台测试）</button>
+</div>
+<p class="status" id="channels"></p>
+
+<hr class="rule">
+<div id="install">
+<b>添加到主屏幕，像 app 一样用</b><br>
+1. 点 Safari 底部的「分享」按钮<br>
+2. 选「添加到主屏幕」<br>
+3. 从主屏幕图标打开，再点「开启提醒」<br>
+<span class="note">iPhone 只有这样才能收到后台推送通知。</span>
+</div>
+
+<label>提醒间隔（分钟）<input id="interval" type="number" min="1" max="120" value="20"></label>
+<label>工作时段开始<input id="start" type="time" value="09:00"></label>
+<label>工作时段结束<input id="end" type="time" value="18:00"></label>
+<label>只在工作时段提醒
+<select id="onlyWork"><option value="1">是</option><option value="0">否，全天</option></select></label>
+
+<hr class="rule">
+<p class="note"><b>诚实说明</b>：iPhone 的普通 Safari 标签页发不出系统通知、也不能震动，后台页面还可能被系统冻结。所以请添加到主屏幕并允许通知；声音需要先点一次「开启提醒」解锁；震动在安卓上可用，iPhone 上跟随系统通知设置。后台推送发送端（OneSignal）<span id="pushState">待接入——接入前，提醒靠页面计时 + 回到前台校准补发</span>。</p>
+
+<hr class="rule">
+<ul id="log"></ul>
+<footer>每 20 分钟 · 看远处 20 秒</footer>
+</main>
+
+<script>
+// OneSignal 接入点：填入 App ID 后在此加载 SDK 并订阅；未配置时如实显示待接入。
+const ONESIGNAL_APP_ID = "";
+if (ONESIGNAL_APP_ID) document.getElementById('pushState').textContent = '已接入';
+
+const $ = id => document.getElementById(id);
+const store = JSON.parse(localStorage.getItem('eye-break') || '{}');
+for (const k of ['interval','start','end','onlyWork']) if (store[k] != null) $(k).value = store[k];
+
+let audioCtx = null, swReg = null;
+let mode = 'work';               // work | rest
+let endTime = null;              // 绝对时间戳，后台冻结也不漂移
+let testEnd = null, testFired = false;
+let pausedUntil = null;
+
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.register('sw.js').then(r => { swReg = r; reportChannels(); })
+    .catch(e => log('离线/推送底座注册失败：' + e.message));
+  navigator.serviceWorker.addEventListener('message', e => {
+    if (e.data && e.data.type === 'start-rest') startRest();
+  });
+}
+if (new URLSearchParams(location.search).get('rest') === '1') setTimeout(startRest, 300);
+
+const isIOS = /iphone|ipad|ipod/i.test(navigator.userAgent);
+const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
+if (isIOS && !standalone) $('install').style.display = 'block';
+
+function log(msg) {
+  const li = document.createElement('li');
+  li.textContent = new Date().toLocaleTimeString('zh-CN', {hour12:false}) + '　' + msg;
+  $('log').prepend(li);
+}
+function settings() {
+  const s = {interval:+$('interval').value || 20, start:$('start').value, end:$('end').value, onlyWork:$('onlyWork').value};
+  localStorage.setItem('eye-break', JSON.stringify(s));
+  return s;
+}
+function inWorkHours(now = new Date()) {
+  const s = settings(); if (s.onlyWork !== '1') return true;
+  const t = now.getHours() * 60 + now.getMinutes();
+  const [sh, sm] = s.start.split(':').map(Number), [eh, em] = s.end.split(':').map(Number);
+  return t >= sh * 60 + sm && t < eh * 60 + em;
+}
+function fmt(ms) {
+  const sec = Math.max(0, Math.ceil(ms / 1000));
+  return Math.floor(sec / 60) + ':' + String(sec % 60).padStart(2, '0');
+}
+
+function scheduleWork() {
+  mode = 'work';
+  $('work').style.display = ''; $('rest').style.display = 'none';
+  if (!inWorkHours()) {
+    pausedUntil = true; endTime = null;
+    $('phase').textContent = '非工作时段，已暂停';
+    $('clock').textContent = '--:--';
+    return;
+  }
+  pausedUntil = null;
+  endTime = Date.now() + settings().interval * 60000;
+  $('phase').textContent = '下一次远眺';
+}
+function startRest() {
+  mode = 'rest';
+  $('work').style.display = 'none'; $('rest').style.display = 'block';
+  endTime = Date.now() + 20000;
+}
+
+async function fireAlert(reason, lateSec) {
+  const results = [];
+  // 声音
+  try {
+    if (audioCtx && audioCtx.state === 'running') { beep(); results.push('声音✓'); }
+    else if (audioCtx) { await audioCtx.resume(); beep(); results.push('声音✓（补响）'); }
+    else results.push('声音✗ 未解锁，先点「开启提醒」');
+  } catch { results.push('声音✗ 被系统拦截'); }
+  // 震动
+  if (navigator.vibrate) results.push(navigator.vibrate([200,100,200]) ? '震动✓' : '震动✗');
+  else results.push('震动✗ 此设备不支持网页震动');
+  // 通知
+  try {
+    if (!('Notification' in window)) results.push('通知✗ 此浏览器无通知接口（iPhone 需添加到主屏幕）');
+    else if (Notification.permission !== 'granted') results.push('通知✗ 未允许（当前：' + Notification.permission + '）');
+    else if (swReg) { await swReg.showNotification('护眼时间', {body:'看 20 英尺外 20 秒', icon:'icon-192.png', vibrate:[200,100,200], tag:'eye-break'}); results.push('通知✓'); }
+    else { new Notification('护眼时间', {body:'看 20 英尺外 20 秒'}); results.push('通知✓'); }
+  } catch (e) { results.push('通知✗ ' + e.message); }
+  log(reason + (lateSec > 2 ? '（晚了 ' + Math.round(lateSec) + ' 秒，后台被冻结后补发）' : '') + '：' + results.join(' · '));
+  return results;
+}
+function beep() {
+  const t = audioCtx.currentTime;
+  [0, 0.35].forEach(off => {
+    const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+    o.frequency.value = 880; o.type = 'sine';
+    g.gain.setValueAtTime(0.0001, t + off);
+    g.gain.exponentialRampToValueAtTime(0.25, t + off + 0.03);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + off + 0.3);
+    o.connect(g).connect(audioCtx.destination);
+    o.start(t + off); o.stop(t + off + 0.32);
+  });
+}
+
+function tick() {
+  const now = Date.now();
+  if (testEnd && !testFired && now >= testEnd) {
+    testFired = true;
+    fireAlert('10 秒后台测试提醒', (now - testEnd) / 1000);
+  }
+  if (pausedUntil) { if (inWorkHours()) scheduleWork(); return; }
+  if (!endTime) return;
+  const left = endTime - now;
+  if (mode === 'work') {
+    $('clock').textContent = fmt(left);
+    if (left <= 0) { fireAlert('护眼提醒', -left / 1000); startRest(); }
+  } else {
+    $('restClock').textContent = Math.max(0, Math.ceil(left / 1000));
+    if (left <= 0) { log('远眺完成，继续工作'); scheduleWork(); }
+  }
+}
+setInterval(tick, 250);
+// 回到前台立刻校准：后台冻结期间错过的提醒马上补发
+for (const ev of ['visibilitychange','focus','pageshow'])
+  addEventListener(ev, () => { if (!document.hidden) tick(); });
+
+function reportChannels() {
+  const parts = [
+    '声音：' + (audioCtx ? '已解锁' : '待点「开启提醒」'),
+    '通知：' + (!('Notification' in window) ? '不可用' : Notification.permission),
+    '震动：' + (navigator.vibrate ? '可用' : '不可用'),
+    '离线底座：' + (swReg ? '已注册' : '注册中')
+  ];
+  $('channels').textContent = parts.join('　·　');
+}
+
+$('enable').onclick = async () => {
+  try {
+    audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+    await audioCtx.resume(); beep();
+  } catch (e) { log('声音解锁失败：' + e.message); }
+  if ('Notification' in window && Notification.permission === 'default') {
+    const p = await Notification.requestPermission();
+    log('通知权限：' + p);
+  } else if (!('Notification' in window)) {
+    log('此浏览器没有通知接口；iPhone 请先添加到主屏幕再打开');
+  }
+  if (navigator.wakeLock) { try { await navigator.wakeLock.request('screen'); } catch {} }
+  reportChannels();
+  log('提醒已开启');
+};
+$('test').onclick = () => {
+  testEnd = Date.now() + 10000; testFired = false;
+  log('测试已设定：10 秒后提醒，现在可以切到别的 app 或锁屏');
+};
+for (const k of ['interval','start','end','onlyWork'])
+  $(k).addEventListener('change', () => { settings(); scheduleWork(); log('设置已保存，重新计时'); });
+
+scheduleWork(); tick(); reportChannels();
+log('已自动开始计时');
+</script>
+</body>
+</html>
